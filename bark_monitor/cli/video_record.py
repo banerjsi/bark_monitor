@@ -8,7 +8,7 @@ import tyro
 from bark_monitor import logger
 from bark_monitor.fake_sync import FakeSync
 from bark_monitor.recorders.yamnet_lite_recorder import YamnetLiteRecorder
-from bark_monitor.video import MotionVideoRecorder
+from bark_monitor.video import MotionVideoRecorder, stitch_videos
 
 
 @dataclass(kw_only=True)
@@ -43,8 +43,10 @@ def main() -> None:
         session_started_callback=video_recorder.set_session_audio_folder,
     )
 
+    session_folder: Path | None = None
     try:
         audio_recorder.record()
+        session_folder = audio_recorder.session_audio_folder
         video_recorder.start()
         while audio_recorder.running:
             time.sleep(1)
@@ -56,6 +58,14 @@ def main() -> None:
                 audio_recorder.stop()
         finally:
             video_recorder.stop()
+
+    if session_folder is None:
+        return
+    if not any(session_folder.rglob("video_*.mp4")):
+        logger.info("No video clips were recorded; skipping video stitching")
+        return
+
+    stitch_videos(session_folder)
 
 
 if __name__ == "__main__":

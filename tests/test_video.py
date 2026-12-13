@@ -1,3 +1,4 @@
+import subprocess
 import threading
 import time
 import unittest
@@ -320,10 +321,34 @@ class TestStitchVideos(unittest.TestCase):
             def import_module(module_name: str) -> ModuleType:
                 return {"cv2": cv2_module, "imageio_ffmpeg": ffmpeg_module}[module_name]
 
-            commands: list[list[str]] = []
+            encoding_commands: list[list[str]] = []
+            concat_commands: list[list[str]] = []
+            progress_updates: list[tuple[int, int, float]] = []
+
+            class Process:
+                stdout = ["out_time_us=25000\n", "progress=continue\n"]
+
+                def poll(self) -> int:
+                    return 0
+
+                def wait(self) -> int:
+                    return 0
+
+                def terminate(self) -> None:
+                    return
+
+                def kill(self) -> None:
+                    return
+
+            def start_ffmpeg(command: list[str], **options: object) -> Process:
+                encoding_commands.append(command)
+                self.assertEqual(options["stdout"], subprocess.PIPE)
+                self.assertEqual(options["stderr"], subprocess.STDOUT)
+                self.assertTrue(options["text"])
+                return Process()
 
             def run_ffmpeg(command: list[str], **options: object) -> None:
-                commands.append(command)
+                concat_commands.append(command)
                 self.assertTrue(options["check"])
                 Path(command[-1]).touch()
 
@@ -331,11 +356,19 @@ class TestStitchVideos(unittest.TestCase):
                 mock.patch("bark_monitor.video._STITCH_BATCH_SIZE", 1),
                 mock.patch("bark_monitor.video.subprocess.run", side_effect=run_ffmpeg),
                 mock.patch(
+                    "bark_monitor.video.subprocess.Popen", side_effect=start_ffmpeg
+                ),
+                mock.patch(
                     "bark_monitor.video.importlib.import_module",
                     side_effect=import_module,
                 ),
             ):
-                output = stitch_videos(root)
+                output = stitch_videos(
+                    root,
+                    progress_callback=lambda batch,
+                    total,
+                    fraction: progress_updates.append((batch, total, fraction)),
+                )
 
             self.assertEqual(output, root / "stitched_video.mp4")
             self.assertEqual(capture_paths, [str(second), str(first)])
@@ -347,15 +380,26 @@ class TestStitchVideos(unittest.TestCase):
                         for index, value in enumerate(command[:-1])
                         if value == "-i"
                     ][1]
-                    for command in commands[:2]
+                    for command in encoding_commands
                 ],
                 [str(second), str(first)],
             )
-            self.assertEqual(len(commands), 3)
-            self.assertIn("-f", commands[2])
-            self.assertIn("concat", commands[2])
-            filters = commands[0][commands[0].index("-filter_complex") + 1]
+            self.assertEqual(len(encoding_commands), 2)
+            self.assertEqual(len(concat_commands), 1)
+            self.assertIn("-f", concat_commands[0])
+            self.assertIn("concat", concat_commands[0])
+            filters = encoding_commands[0][
+                encoding_commands[0].index("-filter_complex") + 1
+            ]
             self.assertIn("concat=n=1:v=1:a=1", filters)
+            self.assertEqual(
+                [batch for batch, _, _ in progress_updates],
+                [1, 1, 2, 2],
+            )
+            self.assertEqual(
+                [round(fraction, 1) for _, _, fraction in progress_updates],
+                [0.5, 1.0, 0.5, 1.0],
+            )
             self.assertEqual(
                 [text for text, color in overlay_calls if color == (255, 255, 255)],
                 ["2026-11-07 10:10:00", "2026-11-07 10:12:00"],
@@ -372,3 +416,99 @@ class TestStitchVideos(unittest.TestCase):
             Path(temp_dir, "video_not-a-time.mp4").touch()
             with self.assertRaisesRegex(ValueError, "Unrecognized video clip"):
                 stitch_videos(Path(temp_dir))
+
+
+class TestVideoRecordCommand(unittest.TestCase):
+    def test_stitches_only_after_report_and_recorders_finish(self) -> None:
+        from bark_monitor.cli import video_record
+
+        with TemporaryDirectory() as temp_dir:
+            output_folder = Path(temp_dir)
+            session_folder = output_folder / "audio" / "session"
+            order: list[str] = []
+
+            class VideoRecorder:
+                def __init__(self, **options: object) -> None:
+                    self._session_folder: Path | None = None
+                    self.assert_video_output(options)
+
+                @staticmethod
+                def assert_video_output(options: dict[str, object]) -> None:
+                    if options.get("output_folder") != output_folder:
+                        raise AssertionError("Unexpected video output folder")
+
+                def set_session_audio_folder(self, folder: Path) -> None:
+                    self._session_folder = folder
+
+                def trigger(self) -> None:
+                    return
+
+                def add_audio_chunk(self, data: bytes, sample_rate: int) -> None:
+                    if not data or sample_rate <= 0:
+                        raise AssertionError("Invalid audio callback arguments")
+
+                def start(self) -> None:
+                    order.append("video-start")
+
+                def stop(self) -> None:
+                    if not (session_folder / "session_report.html").is_file():
+                        raise AssertionError("Session report should be generated first")
+                    order.append("video-stop")
+
+            class AudioRecorder:
+                def __init__(self, **options: object) -> None:
+                    self.running = False
+                    callback = options.get("session_started_callback")
+                    if not callable(callback):
+                        raise AssertionError("Session-folder callback is missing")
+                    self._session_started_callback = callback
+
+                @property
+                def session_audio_folder(self) -> Path:
+                    return session_folder
+
+                def record(self) -> None:
+                    session_folder.mkdir(parents=True)
+                    self._session_started_callback(session_folder)
+                    self.running = True
+                    order.append("audio-start")
+
+                def stop(self) -> None:
+                    (session_folder / "session_report.html").write_text(
+                        "<html></html>", encoding="utf-8"
+                    )
+                    (session_folder / "video_12-12-2026_18-00-00-000000.mp4").touch()
+                    self.running = False
+                    order.append("audio-stop")
+
+            def stitch_after_report(folder: Path) -> None:
+                self.assertEqual(folder, session_folder)
+                self.assertTrue((folder / "session_report.html").is_file())
+                self.assertEqual(order[-1], "video-stop")
+                order.append("stitch")
+
+            with (
+                mock.patch.object(
+                    video_record.tyro,
+                    "cli",
+                    return_value=video_record.VideoParameters(
+                        output_folder=output_folder
+                    ),
+                ),
+                mock.patch.object(video_record, "MotionVideoRecorder", VideoRecorder),
+                mock.patch.object(video_record, "YamnetLiteRecorder", AudioRecorder),
+                mock.patch.object(
+                    video_record,
+                    "stitch_videos",
+                    side_effect=stitch_after_report,
+                ),
+                mock.patch.object(
+                    video_record.time, "sleep", side_effect=KeyboardInterrupt
+                ),
+            ):
+                video_record.main()
+
+            self.assertEqual(
+                order,
+                ["audio-start", "video-start", "audio-stop", "video-stop", "stitch"],
+            )

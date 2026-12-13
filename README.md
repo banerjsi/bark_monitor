@@ -72,6 +72,10 @@ bark-monitor-video --output-folder ./recordings \
 
 Use `bark-monitor-video --help` to see all available options.
 
+When you stop video recording with Ctrl+C, the audio and video are finalized and
+the session report is updated first. If clips were recorded, they are then
+automatically stitched into `stitched_video.mp4` in that session folder.
+
 ### Stitch recorded video clips
 
 Stitch clips from a session folder, or recursively from the recordings folder,
@@ -93,7 +97,8 @@ bark-monitor-stitch-video --input-folder ./recordings \
 Stitching re-encodes the video and may take time. To limit resource spikes, it
 processes at most eight clips per batch and limits FFmpeg's worker threads.
 Ensure there is enough free disk space for the result; temporary batch files are
-removed when stitching finishes.
+removed when stitching finishes. The terminal reports batch progress while
+encoding.
 
 ## Local files
 

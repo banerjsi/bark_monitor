@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import ModuleType
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Callable, Protocol
 
 if TYPE_CHECKING:
     import numpy as np
@@ -58,7 +58,7 @@ def _write_timestamp_overlay(
     clip_path: Path,
     output_path: Path,
     timestamp: str,
-) -> tuple[int, int]:
+) -> tuple[int, int, float]:
     capture = cv2_module.VideoCapture(str(clip_path))
     writer = None
     try:
@@ -117,7 +117,7 @@ def _write_timestamp_overlay(
 
     if frames_written == 0:
         raise RuntimeError(f"Video clip contains no readable frames: {clip_path}")
-    return width, height
+    return width, height, frames_written / fps
 
 
 def _encode_stitch_batch(
@@ -125,24 +125,35 @@ def _encode_stitch_batch(
     ffmpeg_executable: str,
     clips: list[tuple[datetime, Path]],
     batch_index: int,
+    batch_count: int,
     temporary_directory: str,
     output_size: tuple[int, int] | None,
+    progress_callback: Callable[[int, int, float], None] | None,
 ) -> tuple[Path, tuple[int, int]]:
     overlay_paths: list[Path] = []
+    batch_duration = 0.0
     try:
         for clip_index, (started_at, clip_path) in enumerate(clips):
+            logging.getLogger("bark_monitor").info(
+                "Preparing clip %d/%d in batch %d/%d",
+                clip_index + 1,
+                len(clips),
+                batch_index + 1,
+                batch_count,
+            )
             overlay_path = Path(
                 temporary_directory,
                 f"overlay-{batch_index:04d}-{clip_index:04d}.mp4",
             )
-            clip_size = _write_timestamp_overlay(
+            clip_width, clip_height, clip_duration = _write_timestamp_overlay(
                 cv2_module,
                 clip_path,
                 overlay_path,
                 started_at.strftime("%Y-%m-%d %H:%M:%S"),
             )
+            batch_duration += clip_duration
             if output_size is None:
-                width, height = clip_size
+                width, height = clip_width, clip_height
                 output_size = (width + width % 2, height + height % 2)
             overlay_paths.append(overlay_path)
 
@@ -215,26 +226,81 @@ def _encode_stitch_batch(
                 "128k",
                 "-movflags",
                 "+faststart",
+                "-progress",
+                "pipe:1",
+                "-stats_period",
+                "1",
                 str(output_path),
             ]
         )
+
+        process = subprocess.Popen(
+            ffmpeg_arguments,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        if process.stdout is None:
+            raise RuntimeError("Could not read FFmpeg encoding progress")
+
+        diagnostics: list[str] = []
         try:
-            subprocess.run(
-                ffmpeg_arguments,
-                check=True,
-                capture_output=True,
-                text=True,
-            )
-        except subprocess.CalledProcessError as error:
-            details = error.stderr.strip() if error.stderr else str(error)
-            raise RuntimeError(f"Could not stitch video clips: {details}") from error
+            for line in process.stdout:
+                line = line.strip()
+                key, separator, value = line.partition("=")
+                if key == "out_time_us" and separator:
+                    try:
+                        elapsed = max(0, int(value)) / 1_000_000
+                    except ValueError:
+                        diagnostics.append(line)
+                        continue
+                    fraction = min(1.0, elapsed / batch_duration)
+                    if progress_callback is not None:
+                        progress_callback(batch_index + 1, batch_count, fraction)
+                elif line and key not in {
+                    "frame",
+                    "fps",
+                    "out_time",
+                    "out_time_ms",
+                    "total_size",
+                    "dup_frames",
+                    "drop_frames",
+                    "speed",
+                    "progress",
+                }:
+                    diagnostics.append(line)
+            return_code = process.wait()
+        except BaseException:
+            if process.poll() is None:
+                try:
+                    process.terminate()
+                except ProcessLookupError:
+                    pass
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+            raise
+
+        if return_code != 0:
+            details = "\n".join(diagnostics[-10:])
+            if not details:
+                details = f"FFmpeg exited with status {return_code}"
+            raise RuntimeError(f"Could not stitch video clips: {details}")
+        if progress_callback is not None:
+            progress_callback(batch_index + 1, batch_count, 1.0)
         return output_path, output_size
     finally:
         for overlay_path in overlay_paths:
             overlay_path.unlink(missing_ok=True)
 
 
-def stitch_videos(input_folder: Path, output_file: Path | None = None) -> Path:
+def stitch_videos(
+    input_folder: Path,
+    output_file: Path | None = None,
+    progress_callback: Callable[[int, int, float], None] | None = None,
+) -> Path:
     """Concatenate recorded clips in start-time order, with a timestamp overlay."""
     if not input_folder.is_dir():
         raise NotADirectoryError(input_folder)
@@ -277,6 +343,23 @@ def stitch_videos(input_folder: Path, output_file: Path | None = None) -> Path:
         ffmpeg_executable = imageio_ffmpeg.get_ffmpeg_exe()
         batch_count = (len(clips) + _STITCH_BATCH_SIZE - 1) // _STITCH_BATCH_SIZE
         stitch_logger = logging.getLogger("bark_monitor")
+        if progress_callback is None:
+            last_progress: dict[int, int] = {}
+
+            def log_progress(batch: int, total_batches: int, fraction: float) -> None:
+                percentage = int(fraction * 100)
+                milestone = percentage // 10 * 10
+                if milestone > last_progress.get(batch, -10):
+                    last_progress[batch] = milestone
+                    stitch_logger.info(
+                        "Stitch batch %d/%d: approximately %d%%",
+                        batch,
+                        total_batches,
+                        milestone,
+                    )
+
+            progress_callback = log_progress
+
         stitch_logger.info(
             "Stitching %d video clips in %d batches",
             len(clips),
@@ -284,9 +367,7 @@ def stitch_videos(input_folder: Path, output_file: Path | None = None) -> Path:
         )
         part_paths: list[Path] = []
         output_size: tuple[int, int] | None = None
-        for batch_index, start in enumerate(
-            range(0, len(clips), _STITCH_BATCH_SIZE)
-        ):
+        for batch_index, start in enumerate(range(0, len(clips), _STITCH_BATCH_SIZE)):
             stitch_logger.info(
                 "Encoding stitch batch %d/%d",
                 batch_index + 1,
@@ -297,8 +378,10 @@ def stitch_videos(input_folder: Path, output_file: Path | None = None) -> Path:
                 ffmpeg_executable,
                 clips[start : start + _STITCH_BATCH_SIZE],
                 batch_index,
+                batch_count,
                 temporary_directory,
                 output_size,
+                progress_callback,
             )
             part_paths.append(part_path)
 
@@ -498,9 +581,7 @@ class MotionVideoRecorder:
         ):
             SessionReport.refresh(self._session_audio_folder)
 
-    def _save_motion_detection(
-        self, started_at: datetime, ended_at: datetime
-    ) -> None:
+    def _save_motion_detection(self, started_at: datetime, ended_at: datetime) -> None:
         if self._session_audio_folder is None:
             return
         if ended_at <= started_at:
