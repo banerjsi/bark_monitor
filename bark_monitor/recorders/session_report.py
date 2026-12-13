@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import html
 import json
+import logging
 import threading
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -86,6 +87,9 @@ class SessionReport:
         temporary_path = report_path.with_suffix(".tmp")
         temporary_path.write_text(report, encoding="utf-8")
         temporary_path.replace(report_path)
+        logging.getLogger("bark_monitor").info(
+            "Wrote session HTML report to %s", report_path
+        )
 
     @staticmethod
     def _read_events(session_folder: Path) -> list[_Event]:

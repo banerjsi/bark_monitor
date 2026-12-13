@@ -50,9 +50,13 @@ class TestSessionReport(unittest.TestCase):
                 "sound",
                 "Howl",
             )
-            SessionReport.finish(session_folder, started_at + timedelta(seconds=100))
-
             report_path = session_folder / "session_report.html"
+            with self.assertLogs("bark_monitor", level="INFO") as logs:
+                SessionReport.finish(
+                    session_folder, started_at + timedelta(seconds=100)
+                )
+
+            self.assertTrue(any(str(report_path) in message for message in logs.output))
             self.assertTrue(report_path.is_file())
             report = report_path.read_text(encoding="utf-8")
             self.assertIn(
