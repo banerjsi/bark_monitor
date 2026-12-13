@@ -90,6 +90,11 @@ bark-monitor-stitch-video --input-folder ./recordings \
   --output-file ./recordings/all-clips.mp4
 ```
 
+Stitching re-encodes the video and may take time. To limit resource spikes, it
+processes at most eight clips per batch and limits FFmpeg's worker threads.
+Ensure there is enough free disk space for the result; temporary batch files are
+removed when stitching finishes.
+
 ## Local files
 
 Each run creates a timestamped session directory under `recordings/audio/`.

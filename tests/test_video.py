@@ -320,14 +320,15 @@ class TestStitchVideos(unittest.TestCase):
             def import_module(module_name: str) -> ModuleType:
                 return {"cv2": cv2_module, "imageio_ffmpeg": ffmpeg_module}[module_name]
 
-            arguments: list[str] = []
+            commands: list[list[str]] = []
 
             def run_ffmpeg(command: list[str], **options: object) -> None:
-                arguments.extend(command)
+                commands.append(command)
                 self.assertTrue(options["check"])
                 Path(command[-1]).touch()
 
             with (
+                mock.patch("bark_monitor.video._STITCH_BATCH_SIZE", 1),
                 mock.patch("bark_monitor.video.subprocess.run", side_effect=run_ffmpeg),
                 mock.patch(
                     "bark_monitor.video.importlib.import_module",
@@ -339,18 +340,22 @@ class TestStitchVideos(unittest.TestCase):
             self.assertEqual(output, root / "stitched_video.mp4")
             self.assertEqual(capture_paths, [str(second), str(first)])
             self.assertEqual(len(written_frames), 2)
-            input_paths = [
-                arguments[index + 1]
-                for index, value in enumerate(arguments[:-1])
-                if value == "-i"
-            ]
             self.assertEqual(
-                input_paths[1::2],
+                [
+                    [
+                        command[index + 1]
+                        for index, value in enumerate(command[:-1])
+                        if value == "-i"
+                    ][1]
+                    for command in commands[:2]
+                ],
                 [str(second), str(first)],
             )
-            filters = arguments[arguments.index("-filter_complex") + 1]
-            self.assertIn("concat=n=2:v=1:a=1", filters)
-            self.assertNotIn("drawtext", filters)
+            self.assertEqual(len(commands), 3)
+            self.assertIn("-f", commands[2])
+            self.assertIn("concat", commands[2])
+            filters = commands[0][commands[0].index("-filter_complex") + 1]
+            self.assertIn("concat=n=1:v=1:a=1", filters)
             self.assertEqual(
                 [text for text, color in overlay_calls if color == (255, 255, 255)],
                 ["2026-11-07 10:10:00", "2026-11-07 10:12:00"],

@@ -21,6 +21,8 @@ if TYPE_CHECKING:
 
 from bark_monitor.recorders.session_report import SessionReport
 
+_STITCH_BATCH_SIZE = 8
+
 
 class _VideoWriter(Protocol):
     def isOpened(self) -> bool: ...
@@ -118,6 +120,120 @@ def _write_timestamp_overlay(
     return width, height
 
 
+def _encode_stitch_batch(
+    cv2_module: ModuleType,
+    ffmpeg_executable: str,
+    clips: list[tuple[datetime, Path]],
+    batch_index: int,
+    temporary_directory: str,
+    output_size: tuple[int, int] | None,
+) -> tuple[Path, tuple[int, int]]:
+    overlay_paths: list[Path] = []
+    try:
+        for clip_index, (started_at, clip_path) in enumerate(clips):
+            overlay_path = Path(
+                temporary_directory,
+                f"overlay-{batch_index:04d}-{clip_index:04d}.mp4",
+            )
+            clip_size = _write_timestamp_overlay(
+                cv2_module,
+                clip_path,
+                overlay_path,
+                started_at.strftime("%Y-%m-%d %H:%M:%S"),
+            )
+            if output_size is None:
+                width, height = clip_size
+                output_size = (width + width % 2, height + height % 2)
+            overlay_paths.append(overlay_path)
+
+        assert output_size is not None
+        width, height = output_size
+        ffmpeg_arguments = [
+            ffmpeg_executable,
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-filter_complex_threads",
+            "1",
+        ]
+        for overlay_path, (_, clip_path) in zip(overlay_paths, clips, strict=True):
+            ffmpeg_arguments.extend(
+                [
+                    "-threads",
+                    "1",
+                    "-i",
+                    str(overlay_path),
+                    "-threads",
+                    "1",
+                    "-i",
+                    str(clip_path),
+                ]
+            )
+
+        filters: list[str] = []
+        concat_inputs: list[str] = []
+        for index in range(len(clips)):
+            video_input = index * 2
+            audio_input = video_input + 1
+            filters.append(
+                f"[{video_input}:v:0]scale={width}:{height}:"
+                f"force_original_aspect_ratio=decrease,"
+                f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,"
+                f"fps=20,setpts=PTS-STARTPTS[v{index}]"
+            )
+            filters.append(
+                f"[{audio_input}:a:0]aresample=48000,"
+                f"aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                f"asetpts=PTS-STARTPTS[a{index}]"
+            )
+            concat_inputs.extend([f"[v{index}]", f"[a{index}]"])
+
+        filters.append(
+            f"{''.join(concat_inputs)}concat=n={len(clips)}:v=1:a=1[outv][outa]"
+        )
+        output_path = Path(temporary_directory, f"part-{batch_index:04d}.mp4")
+        ffmpeg_arguments.extend(
+            [
+                "-filter_complex",
+                ";".join(filters),
+                "-map",
+                "[outv]",
+                "-map",
+                "[outa]",
+                "-threads",
+                "2",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "23",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "128k",
+                "-movflags",
+                "+faststart",
+                str(output_path),
+            ]
+        )
+        try:
+            subprocess.run(
+                ffmpeg_arguments,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+        except subprocess.CalledProcessError as error:
+            details = error.stderr.strip() if error.stderr else str(error)
+            raise RuntimeError(f"Could not stitch video clips: {details}") from error
+        return output_path, output_size
+    finally:
+        for overlay_path in overlay_paths:
+            overlay_path.unlink(missing_ok=True)
+
+
 def stitch_videos(input_folder: Path, output_file: Path | None = None) -> Path:
     """Concatenate recorded clips in start-time order, with a timestamp overlay."""
     if not input_folder.is_dir():
@@ -158,87 +274,77 @@ def stitch_videos(input_folder: Path, output_file: Path | None = None) -> Path:
     with tempfile.TemporaryDirectory(
         prefix=".bark-monitor-stitch-", dir=output_path.parent
     ) as temporary_directory:
-        overlay_paths: list[Path] = []
-        width, height = 0, 0
-        for index, (started_at, clip_path) in enumerate(clips):
-            overlay_path = Path(temporary_directory, f"overlay-{index}.mp4")
-            clip_width, clip_height = _write_timestamp_overlay(
+        ffmpeg_executable = imageio_ffmpeg.get_ffmpeg_exe()
+        batch_count = (len(clips) + _STITCH_BATCH_SIZE - 1) // _STITCH_BATCH_SIZE
+        stitch_logger = logging.getLogger("bark_monitor")
+        stitch_logger.info(
+            "Stitching %d video clips in %d batches",
+            len(clips),
+            batch_count,
+        )
+        part_paths: list[Path] = []
+        output_size: tuple[int, int] | None = None
+        for batch_index, start in enumerate(
+            range(0, len(clips), _STITCH_BATCH_SIZE)
+        ):
+            stitch_logger.info(
+                "Encoding stitch batch %d/%d",
+                batch_index + 1,
+                batch_count,
+            )
+            part_path, output_size = _encode_stitch_batch(
                 cv2_module,
-                clip_path,
-                overlay_path,
-                started_at.strftime("%Y-%m-%d %H:%M:%S"),
+                ffmpeg_executable,
+                clips[start : start + _STITCH_BATCH_SIZE],
+                batch_index,
+                temporary_directory,
+                output_size,
             )
-            if index == 0:
-                width, height = clip_width, clip_height
-            overlay_paths.append(overlay_path)
-
-        width += width % 2
-        height += height % 2
-        ffmpeg_arguments = [
-            imageio_ffmpeg.get_ffmpeg_exe(),
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-y",
-        ]
-        for overlay_path, (_, clip_path) in zip(overlay_paths, clips, strict=True):
-            ffmpeg_arguments.extend(["-i", str(overlay_path), "-i", str(clip_path)])
-
-        filters: list[str] = []
-        concat_inputs: list[str] = []
-        for index in range(len(clips)):
-            video_input = index * 2
-            audio_input = video_input + 1
-            filters.append(
-                f"[{video_input}:v:0]scale={width}:{height}:"
-                f"force_original_aspect_ratio=decrease,"
-                f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,"
-                f"fps=20,setpts=PTS-STARTPTS[v{index}]"
-            )
-            filters.append(
-                f"[{audio_input}:a:0]aresample=48000,"
-                f"aformat=sample_fmts=fltp:channel_layouts=stereo,"
-                f"asetpts=PTS-STARTPTS[a{index}]"
-            )
-            concat_inputs.extend([f"[v{index}]", f"[a{index}]"])
-
-        filters.append(
-            f"{''.join(concat_inputs)}concat=n={len(clips)}:v=1:a=1[outv][outa]"
-        )
-        ffmpeg_arguments.extend(
-            [
-                "-filter_complex",
-                ";".join(filters),
-                "-map",
-                "[outv]",
-                "-map",
-                "[outa]",
-                "-c:v",
-                "libx264",
-                "-preset",
-                "medium",
-                "-crf",
-                "23",
-                "-c:a",
-                "aac",
-                "-b:a",
-                "128k",
-                "-movflags",
-                "+faststart",
-            ]
-        )
+            part_paths.append(part_path)
 
         temporary_output = Path(temporary_directory, "stitched_video.mp4")
-        try:
-            subprocess.run(
-                [*ffmpeg_arguments, str(temporary_output)],
-                check=True,
-                capture_output=True,
-                text=True,
+        if len(part_paths) == 1:
+            part_paths[0].replace(temporary_output)
+        else:
+            concat_list = Path(temporary_directory, "parts.txt")
+            concat_list.write_text(
+                "".join(
+                    "file '"
+                    + str(path).replace("\\", "\\\\").replace("'", "'\\''")
+                    + "'\n"
+                    for path in part_paths
+                ),
+                encoding="utf-8",
             )
-        except subprocess.CalledProcessError as error:
-            details = error.stderr.strip() if error.stderr else str(error)
-            raise RuntimeError(f"Could not stitch video clips: {details}") from error
+            try:
+                subprocess.run(
+                    [
+                        ffmpeg_executable,
+                        "-hide_banner",
+                        "-loglevel",
+                        "error",
+                        "-y",
+                        "-f",
+                        "concat",
+                        "-safe",
+                        "0",
+                        "-i",
+                        str(concat_list),
+                        "-c",
+                        "copy",
+                        "-movflags",
+                        "+faststart",
+                        str(temporary_output),
+                    ],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+            except subprocess.CalledProcessError as error:
+                details = error.stderr.strip() if error.stderr else str(error)
+                raise RuntimeError(
+                    f"Could not combine stitched video batches: {details}"
+                ) from error
         temporary_output.replace(output_path)
 
     return output_path
