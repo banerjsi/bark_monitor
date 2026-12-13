@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from types import ModuleType
 from unittest import mock
 
-from bark_monitor.video import MotionVideoRecorder
+from bark_monitor.video import MotionVideoRecorder, stitch_videos
 
 
 class _Frame:
@@ -216,3 +216,154 @@ class TestMotionVideoRecorder(unittest.TestCase):
             self.assertGreater(len(muxed_audio[0][1]), 0)
             self.assertEqual(muxed_outputs[0].suffix, ".mp4")
             self.assertEqual(muxed_outputs[0].parent, session_folder)
+
+
+class TestStitchVideos(unittest.TestCase):
+    def test_orders_clips_by_timestamp_and_overlays_start_times(self) -> None:
+        cv2_module = ModuleType("cv2")
+        for name, value in {
+            "CAP_PROP_FPS": 1,
+            "CAP_PROP_FRAME_WIDTH": 3,
+            "CAP_PROP_FRAME_HEIGHT": 4,
+            "FONT_HERSHEY_SIMPLEX": 5,
+            "LINE_AA": 6,
+        }.items():
+            setattr(cv2_module, name, value)
+
+        class Capture:
+            def __init__(self) -> None:
+                self.frames = iter([object(), None])
+
+            def isOpened(self) -> bool:
+                return True
+
+            def get(self, property_id: int) -> float:
+                return {1: 20.0, 3: 640.0, 4: 480.0}[property_id]
+
+            def read(self) -> tuple[bool, object | None]:
+                frame = next(self.frames)
+                return frame is not None, frame
+
+            def release(self) -> None:
+                return
+
+        written_frames: list[object] = []
+
+        class Writer:
+            def isOpened(self) -> bool:
+                return True
+
+            def write(self, frame: object) -> None:
+                written_frames.append(frame)
+                return
+
+            def release(self) -> None:
+                return
+
+        capture_paths: list[str] = []
+        overlay_calls: list[tuple[str, tuple[int, int, int]]] = []
+
+        def make_capture(path: str) -> Capture:
+            capture_paths.append(path)
+            return Capture()
+
+        def put_text(
+            frame: object,
+            text: str,
+            origin: tuple[int, int],
+            font: int,
+            font_scale: float,
+            color: tuple[int, int, int],
+            thickness: int,
+            line_type: int,
+        ) -> object:
+            self.assertEqual(origin, (12, 28))
+            self.assertEqual(font, 5)
+            self.assertGreater(font_scale, 0)
+            self.assertGreater(thickness, 0)
+            self.assertEqual(line_type, 6)
+            overlay_calls.append((text, color))
+            return frame
+
+        def make_writer(
+            filename: str,
+            fourcc: int,
+            fps: float,
+            frame_size: tuple[int, int],
+        ) -> Writer:
+            self.assertTrue(filename.endswith(".mp4"))
+            self.assertEqual(fourcc, 0)
+            self.assertEqual(fps, 20.0)
+            self.assertEqual(frame_size, (640, 480))
+            return Writer()
+
+        def make_fourcc(*codec: str) -> int:
+            self.assertEqual(codec, ("m", "p", "4", "v"))
+            return 0
+
+        setattr(cv2_module, "VideoCapture", make_capture)
+        setattr(cv2_module, "VideoWriter", make_writer)
+        setattr(cv2_module, "VideoWriter_fourcc", make_fourcc)
+        setattr(cv2_module, "putText", put_text)
+        ffmpeg_module = ModuleType("imageio_ffmpeg")
+        setattr(ffmpeg_module, "get_ffmpeg_exe", lambda: "/local/ffmpeg")
+
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            first = root / "later" / "video_07-11-2026_10-12-00-000000.mp4"
+            second = root / "earlier" / "video_07-11-2026_10-10-00-000000.mp4"
+            first.parent.mkdir()
+            second.parent.mkdir()
+            first.touch()
+            second.touch()
+
+            def import_module(module_name: str) -> ModuleType:
+                return {"cv2": cv2_module, "imageio_ffmpeg": ffmpeg_module}[module_name]
+
+            arguments: list[str] = []
+
+            def run_ffmpeg(command: list[str], **options: object) -> None:
+                arguments.extend(command)
+                self.assertTrue(options["check"])
+                Path(command[-1]).touch()
+
+            with (
+                mock.patch("bark_monitor.video.subprocess.run", side_effect=run_ffmpeg),
+                mock.patch(
+                    "bark_monitor.video.importlib.import_module",
+                    side_effect=import_module,
+                ),
+            ):
+                output = stitch_videos(root)
+
+            self.assertEqual(output, root / "stitched_video.mp4")
+            self.assertEqual(capture_paths, [str(second), str(first)])
+            self.assertEqual(len(written_frames), 2)
+            input_paths = [
+                arguments[index + 1]
+                for index, value in enumerate(arguments[:-1])
+                if value == "-i"
+            ]
+            self.assertEqual(
+                input_paths[1::2],
+                [str(second), str(first)],
+            )
+            filters = arguments[arguments.index("-filter_complex") + 1]
+            self.assertIn("concat=n=2:v=1:a=1", filters)
+            self.assertNotIn("drawtext", filters)
+            self.assertEqual(
+                [text for text, color in overlay_calls if color == (255, 255, 255)],
+                ["2026-11-07 10:10:00", "2026-11-07 10:12:00"],
+            )
+            self.assertTrue(output.is_file())
+
+    def test_rejects_empty_input_folder(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            with self.assertRaisesRegex(ValueError, "No recorded video clips"):
+                stitch_videos(Path(temp_dir))
+
+    def test_rejects_malformed_clip_timestamp(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            Path(temp_dir, "video_not-a-time.mp4").touch()
+            with self.assertRaisesRegex(ValueError, "Unrecognized video clip"):
+                stitch_videos(Path(temp_dir))

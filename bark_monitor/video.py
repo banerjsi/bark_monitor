@@ -51,6 +51,199 @@ class _PendingClip:
     audio_packets: list[_AudioPacket]
 
 
+def _write_timestamp_overlay(
+    cv2_module: ModuleType,
+    clip_path: Path,
+    output_path: Path,
+    timestamp: str,
+) -> tuple[int, int]:
+    capture = cv2_module.VideoCapture(str(clip_path))
+    writer = None
+    try:
+        if not capture.isOpened():
+            raise RuntimeError(f"Could not open video clip {clip_path}")
+        width = int(capture.get(cv2_module.CAP_PROP_FRAME_WIDTH))
+        height = int(capture.get(cv2_module.CAP_PROP_FRAME_HEIGHT))
+        fps = capture.get(cv2_module.CAP_PROP_FPS)
+        if not math.isfinite(fps) or fps <= 0:
+            fps = 20.0
+        if width <= 0 or height <= 0:
+            raise RuntimeError(f"Could not determine video dimensions for {clip_path}")
+
+        writer = cv2_module.VideoWriter(
+            str(output_path),
+            cv2_module.VideoWriter_fourcc(*"mp4v"),
+            fps,
+            (width, height),
+        )
+        if not writer.isOpened():
+            raise RuntimeError(f"Could not create timestamped video {output_path}")
+
+        font_scale = max(0.5, min(1.0, width / 1280))
+        text_y = max(24, int(height * 0.06))
+        frames_written = 0
+        while True:
+            success, frame = capture.read()
+            if not success or frame is None:
+                break
+            cv2_module.putText(
+                frame,
+                timestamp,
+                (12, text_y),
+                cv2_module.FONT_HERSHEY_SIMPLEX,
+                font_scale,
+                (0, 0, 0),
+                max(3, int(font_scale * 5)),
+                cv2_module.LINE_AA,
+            )
+            cv2_module.putText(
+                frame,
+                timestamp,
+                (12, text_y),
+                cv2_module.FONT_HERSHEY_SIMPLEX,
+                font_scale,
+                (255, 255, 255),
+                max(1, int(font_scale * 2)),
+                cv2_module.LINE_AA,
+            )
+            writer.write(frame)
+            frames_written += 1
+    finally:
+        capture.release()
+        if writer is not None:
+            writer.release()
+
+    if frames_written == 0:
+        raise RuntimeError(f"Video clip contains no readable frames: {clip_path}")
+    return width, height
+
+
+def stitch_videos(input_folder: Path, output_file: Path | None = None) -> Path:
+    """Concatenate recorded clips in start-time order, with a timestamp overlay."""
+    if not input_folder.is_dir():
+        raise NotADirectoryError(input_folder)
+
+    output_path = output_file or input_folder / "stitched_video.mp4"
+    if output_path.suffix.lower() != ".mp4":
+        raise ValueError("The stitched video output must use the .mp4 extension")
+
+    clips: list[tuple[datetime, Path]] = []
+    for path in input_folder.rglob("video_*.mp4"):
+        if path.resolve() == output_path.resolve():
+            raise ValueError("The output file cannot replace an input video clip")
+        try:
+            started_at = datetime.strptime(path.stem, "video_%d-%m-%Y_%H-%M-%S-%f")
+        except ValueError as error:
+            raise ValueError(
+                f"Unrecognized video clip filename: {path.name}"
+            ) from error
+        clips.append((started_at, path))
+
+    if not clips:
+        raise ValueError(f"No recorded video clips found under {input_folder}")
+    clips.sort(key=lambda clip: (clip[0], str(clip[1])))
+
+    try:
+        cv2_module = importlib.import_module("cv2")
+        imageio_ffmpeg = importlib.import_module("imageio_ffmpeg")
+    except ModuleNotFoundError as error:
+        if error.name not in {"cv2", "imageio_ffmpeg"}:
+            raise
+        raise RuntimeError(
+            "Video stitching requires the video extra; install with "
+            "`uv sync --extra video`"
+        ) from error
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(
+        prefix=".bark-monitor-stitch-", dir=output_path.parent
+    ) as temporary_directory:
+        overlay_paths: list[Path] = []
+        width, height = 0, 0
+        for index, (started_at, clip_path) in enumerate(clips):
+            overlay_path = Path(temporary_directory, f"overlay-{index}.mp4")
+            clip_width, clip_height = _write_timestamp_overlay(
+                cv2_module,
+                clip_path,
+                overlay_path,
+                started_at.strftime("%Y-%m-%d %H:%M:%S"),
+            )
+            if index == 0:
+                width, height = clip_width, clip_height
+            overlay_paths.append(overlay_path)
+
+        width += width % 2
+        height += height % 2
+        ffmpeg_arguments = [
+            imageio_ffmpeg.get_ffmpeg_exe(),
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+        ]
+        for overlay_path, (_, clip_path) in zip(overlay_paths, clips, strict=True):
+            ffmpeg_arguments.extend(["-i", str(overlay_path), "-i", str(clip_path)])
+
+        filters: list[str] = []
+        concat_inputs: list[str] = []
+        for index in range(len(clips)):
+            video_input = index * 2
+            audio_input = video_input + 1
+            filters.append(
+                f"[{video_input}:v:0]scale={width}:{height}:"
+                f"force_original_aspect_ratio=decrease,"
+                f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,"
+                f"fps=20,setpts=PTS-STARTPTS[v{index}]"
+            )
+            filters.append(
+                f"[{audio_input}:a:0]aresample=48000,"
+                f"aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                f"asetpts=PTS-STARTPTS[a{index}]"
+            )
+            concat_inputs.extend([f"[v{index}]", f"[a{index}]"])
+
+        filters.append(
+            f"{''.join(concat_inputs)}concat=n={len(clips)}:v=1:a=1[outv][outa]"
+        )
+        ffmpeg_arguments.extend(
+            [
+                "-filter_complex",
+                ";".join(filters),
+                "-map",
+                "[outv]",
+                "-map",
+                "[outa]",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "medium",
+                "-crf",
+                "23",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "128k",
+                "-movflags",
+                "+faststart",
+            ]
+        )
+
+        temporary_output = Path(temporary_directory, "stitched_video.mp4")
+        try:
+            subprocess.run(
+                [*ffmpeg_arguments, str(temporary_output)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+        except subprocess.CalledProcessError as error:
+            details = error.stderr.strip() if error.stderr else str(error)
+            raise RuntimeError(f"Could not stitch video clips: {details}") from error
+        temporary_output.replace(output_path)
+
+    return output_path
+
+
 class MotionVideoRecorder:
     """Record local webcam MP4 clips with audio on motion or bark events."""
 

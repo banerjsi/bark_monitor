@@ -72,6 +72,24 @@ bark-monitor-video --output-folder ./recordings \
 
 Use `bark-monitor-video --help` to see all available options.
 
+### Stitch recorded video clips
+
+Stitch clips from a session folder, or recursively from the recordings folder,
+in chronological order. Each clip's start time is overlaid in the upper-left
+corner, and its audio is preserved:
+
+```sh
+bark-monitor-stitch-video --input-folder ./recordings/audio/07-11-2026
+```
+
+By default, the combined video is written as `stitched_video.mp4` inside the
+input folder. Choose a different destination with `--output-file`:
+
+```sh
+bark-monitor-stitch-video --input-folder ./recordings \
+  --output-file ./recordings/all-clips.mp4
+```
+
 ## Local files
 
 Each run creates a timestamped session directory under `recordings/audio/`.

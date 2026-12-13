@@ -59,6 +59,7 @@ bark-monitor = "bark_monitor.cli.yamnet_record:main"
 bark-monitor-lite = "bark_monitor.cli.telegram.yamnet_lite_record:main"
 bark-monitor-amplitude = "bark_monitor.cli.record:main"
 bark-monitor-video = "bark_monitor.cli.video_record:main"
+bark-monitor-stitch-video = "bark_monitor.cli.video_stitch:main"
 
 [project.urls]
 repository = "https://codeberg.org/MalcolmMielle/bark_monitor"
