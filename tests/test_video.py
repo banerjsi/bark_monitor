@@ -228,12 +228,17 @@ class TestStitchVideos(unittest.TestCase):
             "CAP_PROP_FRAME_HEIGHT": 4,
             "FONT_HERSHEY_SIMPLEX": 5,
             "LINE_AA": 6,
+            "FILLED": -1,
         }.items():
             setattr(cv2_module, name, value)
 
+        class Frame:
+            def copy(self) -> object:
+                return self
+
         class Capture:
             def __init__(self) -> None:
-                self.frames = iter([object(), None])
+                self.frames = iter([Frame(), None])
 
             def isOpened(self) -> bool:
                 return True
@@ -263,6 +268,10 @@ class TestStitchVideos(unittest.TestCase):
 
         capture_paths: list[str] = []
         overlay_calls: list[tuple[str, tuple[int, int, int], int]] = []
+        background_calls: list[
+            tuple[tuple[int, int], tuple[int, int], tuple[int, int, int], int]
+        ] = []
+        blend_calls: list[tuple[float, float]] = []
 
         def make_capture(path: str) -> Capture:
             capture_paths.append(path)
@@ -286,6 +295,39 @@ class TestStitchVideos(unittest.TestCase):
             overlay_calls.append((text, color, thickness))
             return frame
 
+        def get_text_size(
+            text: str,
+            font: int,
+            font_scale: float,
+            thickness: int,
+        ) -> tuple[tuple[int, int], int]:
+            self.assertTrue(text)
+            self.assertEqual(font, 5)
+            self.assertEqual(font_scale, 0.5)
+            self.assertEqual(thickness, 2)
+            return (200, 20), 5
+
+        def rectangle(
+            frame: object,
+            top_left: tuple[int, int],
+            bottom_right: tuple[int, int],
+            color: tuple[int, int, int],
+            thickness: int,
+        ) -> object:
+            background_calls.append((top_left, bottom_right, color, thickness))
+            return frame
+
+        def add_weighted(
+            background: object,
+            background_weight: float,
+            frame: object,
+            frame_weight: float,
+            gamma: float,
+        ) -> object:
+            self.assertEqual(gamma, 0)
+            blend_calls.append((background_weight, frame_weight))
+            return frame
+
         def make_writer(
             filename: str,
             fourcc: int,
@@ -305,6 +347,9 @@ class TestStitchVideos(unittest.TestCase):
         setattr(cv2_module, "VideoCapture", make_capture)
         setattr(cv2_module, "VideoWriter", make_writer)
         setattr(cv2_module, "VideoWriter_fourcc", make_fourcc)
+        setattr(cv2_module, "getTextSize", get_text_size)
+        setattr(cv2_module, "rectangle", rectangle)
+        setattr(cv2_module, "addWeighted", add_weighted)
         setattr(cv2_module, "putText", put_text)
         ffmpeg_module = ModuleType("imageio_ffmpeg")
         setattr(ffmpeg_module, "get_ffmpeg_exe", lambda: "/local/ffmpeg")
@@ -407,6 +452,14 @@ class TestStitchVideos(unittest.TestCase):
                     ("2026-11-07 10:12:00", (255, 255, 255), 2),
                 ],
             )
+            self.assertEqual(
+                background_calls,
+                [
+                    ((8, 4), (216, 37), (0, 0, 0), -1),
+                    ((8, 4), (216, 37), (0, 0, 0), -1),
+                ],
+            )
+            self.assertEqual(blend_calls, [(0.6, 0.4), (0.6, 0.4)])
             self.assertTrue(output.is_file())
 
     def test_rejects_empty_input_folder(self) -> None:

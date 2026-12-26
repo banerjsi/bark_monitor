@@ -88,6 +88,25 @@ def _write_timestamp_overlay(
             success, frame = capture.read()
             if not success or frame is None:
                 break
+            text_size, baseline = cv2_module.getTextSize(
+                timestamp,
+                cv2_module.FONT_HERSHEY_SIMPLEX,
+                font_scale,
+                max(2, int(font_scale * 3)),
+            )
+            padding = max(4, int(font_scale * 8))
+            background = frame.copy()
+            cv2_module.rectangle(
+                background,
+                (12 - padding, max(0, text_y - text_size[1] - padding)),
+                (
+                    min(width - 1, 12 + text_size[0] + padding),
+                    min(height - 1, text_y + baseline + padding),
+                ),
+                (0, 0, 0),
+                cv2_module.FILLED,
+            )
+            frame = cv2_module.addWeighted(background, 0.6, frame, 0.4, 0)
             cv2_module.putText(
                 frame,
                 timestamp,
