@@ -15,66 +15,116 @@ reports are stored on your machine.
 
 ## Requirements
 
-- Python 3.12 or newer.
+- Python 3.12 is recommended; Python 3.12, 3.13, and 3.14 are supported.
+  TensorFlow does not currently provide wheels for Python 3.15.
+- [`uv`](https://docs.astral.sh/uv/getting-started/installation/) for creating
+  an environment with a supported Python version.
 - A microphone; a webcam is needed for video recording.
 - PortAudio on Linux. On Debian or Ubuntu, install it with
   `sudo apt install libportaudio2`.
 
 ## Install
 
-From the repository root, create a virtual environment and install the package
-with its video dependencies:
+Open a terminal in the repository root. Install this checkout, not the
+package-index release: use the local path `.` in the install command below,
+not `uv pip install bark-monitor`.
 
-```sh
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip
-python -m pip install -e ".[video]"
+### Windows (PowerShell)
+
+```powershell
+uv venv --python 3.12 .venv
+uv pip install --python .venv\Scripts\python.exe -e ".[video]"
 ```
 
-For audio-only recording, install without the video extra:
+`uv` will download Python 3.12 if it is not already installed. If `.venv`
+already exists with an unsupported Python version, recreate it with:
 
-```sh
-python -m pip install -e .
+```powershell
+uv venv --clear --python 3.12 .venv
 ```
 
-## Run
+This clears the existing virtual environment and its installed packages, but
+does not remove project files.
 
-### Audio recording
-
-Start local audio detection and recording:
-
-```sh
-bark-monitor --local --output-folder ./recordings --config-folder ./config
-```
-
-The bundled Lite YamNet model analyzes audio from the default microphone. No
-cloud credentials or service configuration are needed. Stop recording with
-Ctrl+C.
-
-### Audio and video recording
-
-Start webcam motion detection alongside local audio detection:
+### Linux and macOS
 
 ```sh
-bark-monitor-video --output-folder ./recordings
+uv venv --python 3.12 .venv
+uv pip install --python .venv/bin/python -e ".[video]"
 ```
 
-By default, this uses webcam index `0`, records clips for 10 seconds after a
-motion or bark trigger, and extends a clip when another trigger occurs before
-it ends. The video is saved with audio from the microphone. To adjust recording
-settings, pass options such as:
+On Debian or Ubuntu, install PortAudio before running the application if it is
+not already available:
 
 ```sh
-bark-monitor-video --output-folder ./recordings \
-  --camera-index 1 --recording-seconds 20
+sudo apt install libportaudio2
 ```
 
-Use `bark-monitor-video --help` to see all available options.
+## Run local audio and video
 
-When you stop video recording with Ctrl+C, the audio and video are finalized and
-the session report is updated first. If clips were recorded, they are then
-automatically stitched into `stitched_video.mp4` in that session folder.
+The video command records microphone audio locally and uses the webcam for
+motion detection. A video clip starts when motion or a bark is detected. Run
+the command from the repository root.
+
+### Windows (PowerShell)
+
+```powershell
+.\.venv\Scripts\bark-monitor-video.exe --output-folder .\recordings
+```
+
+### Linux and macOS
+
+```sh
+.venv/bin/bark-monitor-video --output-folder ./recordings
+```
+
+Camera index `0` is used by default. Leave the program running to record; press
+Ctrl+C to stop and finalize the audio, video, and session report. If clips were
+recorded, they are automatically combined into `stitched_video.mp4`. This is
+the local audio-and-video command. `bark-monitor` by itself records audio only
+and does not open the webcam.
+
+If the camera cannot be opened, check that the operating system allows this
+application to access the webcam and close other applications using it. On
+Windows, check **Settings > Privacy & security > Camera** and allow desktop
+apps to access the camera. If you have multiple cameras, try a different camera
+index as described below.
+
+## Other recording options
+
+### Audio only
+
+To record without a webcam, use `bark-monitor` instead.
+For a fresh audio-only environment, omit the video extra from the installation
+command above and install with `-e .` instead of `-e ".[video]"`.
+
+Windows (PowerShell):
+
+```powershell
+.\.venv\Scripts\bark-monitor.exe --local --output-folder .\recordings --config-folder .\config
+```
+
+Linux and macOS:
+
+```sh
+.venv/bin/bark-monitor --local --output-folder ./recordings --config-folder ./config
+```
+
+### Select a camera or change clip duration
+
+For example, to use camera index `1` and record 20-second clips:
+
+```powershell
+.\.venv\Scripts\bark-monitor-video.exe --output-folder .\recordings --camera-index 1 --recording-seconds 20
+```
+
+On Linux and macOS:
+
+```sh
+.venv/bin/bark-monitor-video --output-folder ./recordings --camera-index 1 --recording-seconds 20
+```
+
+Use `bark-monitor-video --help` for the other camera and recording options.
 
 ### Stitch recorded video clips
 
