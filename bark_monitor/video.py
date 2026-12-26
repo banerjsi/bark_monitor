@@ -94,18 +94,8 @@ def _write_timestamp_overlay(
                 (12, text_y),
                 cv2_module.FONT_HERSHEY_SIMPLEX,
                 font_scale,
-                (0, 0, 0),
-                max(3, int(font_scale * 5)),
-                cv2_module.LINE_AA,
-            )
-            cv2_module.putText(
-                frame,
-                timestamp,
-                (12, text_y),
-                cv2_module.FONT_HERSHEY_SIMPLEX,
-                font_scale,
                 (255, 255, 255),
-                max(1, int(font_scale * 2)),
+                max(2, int(font_scale * 3)),
                 cv2_module.LINE_AA,
             )
             writer.write(frame)

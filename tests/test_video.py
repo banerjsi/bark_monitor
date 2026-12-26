@@ -262,7 +262,7 @@ class TestStitchVideos(unittest.TestCase):
                 return
 
         capture_paths: list[str] = []
-        overlay_calls: list[tuple[str, tuple[int, int, int]]] = []
+        overlay_calls: list[tuple[str, tuple[int, int, int], int]] = []
 
         def make_capture(path: str) -> Capture:
             capture_paths.append(path)
@@ -283,7 +283,7 @@ class TestStitchVideos(unittest.TestCase):
             self.assertGreater(font_scale, 0)
             self.assertGreater(thickness, 0)
             self.assertEqual(line_type, 6)
-            overlay_calls.append((text, color))
+            overlay_calls.append((text, color, thickness))
             return frame
 
         def make_writer(
@@ -401,8 +401,11 @@ class TestStitchVideos(unittest.TestCase):
                 [0.5, 1.0, 0.5, 1.0],
             )
             self.assertEqual(
-                [text for text, color in overlay_calls if color == (255, 255, 255)],
-                ["2026-11-07 10:10:00", "2026-11-07 10:12:00"],
+                overlay_calls,
+                [
+                    ("2026-11-07 10:10:00", (255, 255, 255), 2),
+                    ("2026-11-07 10:12:00", (255, 255, 255), 2),
+                ],
             )
             self.assertTrue(output.is_file())
 
