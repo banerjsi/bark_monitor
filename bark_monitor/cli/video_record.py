@@ -45,27 +45,35 @@ def main() -> None:
 
     session_folder: Path | None = None
     try:
-        audio_recorder.record()
-        session_folder = audio_recorder.session_audio_folder
-        video_recorder.start()
-        while audio_recorder.running:
-            time.sleep(1)
-    except KeyboardInterrupt:
-        logger.info("Stopping local audio and video recording")
-    finally:
         try:
-            if audio_recorder.running:
-                audio_recorder.stop()
+            audio_recorder.record()
+            session_folder = audio_recorder.session_audio_folder
+            video_recorder.start()
+            while audio_recorder.running:
+                time.sleep(1)
+        except KeyboardInterrupt:
+            logger.info("Stopping local audio and video recording")
         finally:
-            video_recorder.stop()
+            try:
+                if audio_recorder.running:
+                    audio_recorder.stop()
+            finally:
+                video_recorder.stop()
 
-    if session_folder is None:
-        return
-    if not any(session_folder.rglob("video_*.mp4")):
-        logger.info("No video clips were recorded; skipping video stitching")
-        return
+        if session_folder is None:
+            return
+        if not any(session_folder.rglob("video_*.mp4")):
+            logger.info("No video clips were recorded; skipping video stitching")
+            return
 
-    stitch_videos(session_folder)
+        stitch_videos(session_folder)
+    finally:
+        if session_folder is not None:
+            audio_files = list(session_folder.glob("*.wav"))
+            for audio_file in audio_files:
+                audio_file.unlink()
+            if audio_files:
+                logger.info("Removed %d temporary audio file(s)", len(audio_files))
 
 
 if __name__ == "__main__":

@@ -153,9 +153,10 @@ encoding.
 ## Local files
 
 Each run creates a timestamped session directory directly under `recordings/`.
-Detected audio snippets, video clips (when enabled), and `session_report.html`
-are saved there. The report shows the session timeline, detected sounds, motion,
-and activity durations. Overall recording state is stored in
+Video clips (when enabled) and `session_report.html` are saved there. Detected
+audio snippets are used while recording and removed after video processing
+finishes. The report shows the session timeline, detected sounds, motion, and
+activity durations. Overall recording state is stored in
 `recordings/recording.json`.
 
 The recordings remain in the output directory; back them up or remove them

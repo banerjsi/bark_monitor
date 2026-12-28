@@ -512,6 +512,72 @@ class TestStitchVideos(unittest.TestCase):
 
 
 class TestVideoRecordCommand(unittest.TestCase):
+    def test_removes_audio_when_no_video_clips_were_recorded(self) -> None:
+        from bark_monitor.cli import video_record
+
+        with TemporaryDirectory() as temp_dir:
+            output_folder = Path(temp_dir)
+            session_folder = output_folder / "session"
+
+            class VideoRecorder:
+                def __init__(self, **options: object) -> None:
+                    return
+
+                def set_session_audio_folder(self, folder: Path) -> None:
+                    return
+
+                def trigger(self) -> None:
+                    return
+
+                def add_audio_chunk(self, data: bytes, sample_rate: int) -> None:
+                    return
+
+                def start(self) -> None:
+                    return
+
+                def stop(self) -> None:
+                    return
+
+            class AudioRecorder:
+                def __init__(self, **options: object) -> None:
+                    self.running = False
+                    self.session_started_callback = options[
+                        "session_started_callback"
+                    ]
+
+                @property
+                def session_audio_folder(self) -> Path:
+                    return session_folder
+
+                def record(self) -> None:
+                    session_folder.mkdir()
+                    self.session_started_callback(session_folder)
+                    self.running = True
+
+                def stop(self) -> None:
+                    (session_folder / "Bark.wav").write_bytes(b"audio")
+                    self.running = False
+
+            with (
+                mock.patch.object(
+                    video_record.tyro,
+                    "cli",
+                    return_value=video_record.VideoParameters(
+                        output_folder=output_folder
+                    ),
+                ),
+                mock.patch.object(video_record, "MotionVideoRecorder", VideoRecorder),
+                mock.patch.object(video_record, "YamnetLiteRecorder", AudioRecorder),
+                mock.patch.object(video_record, "stitch_videos") as stitch,
+                mock.patch.object(
+                    video_record.time, "sleep", side_effect=KeyboardInterrupt
+                ),
+            ):
+                video_record.main()
+
+            stitch.assert_not_called()
+            self.assertFalse((session_folder / "Bark.wav").exists())
+
     def test_stitches_only_after_report_and_recorders_finish(self) -> None:
         from bark_monitor.cli import video_record
 
@@ -570,6 +636,9 @@ class TestVideoRecordCommand(unittest.TestCase):
                     (session_folder / "session_report.html").write_text(
                         "<html></html>", encoding="utf-8"
                     )
+                    (session_folder / "Bark 12-12-2026_18-00-00.wav").write_bytes(
+                        b"audio"
+                    )
                     (session_folder / "video_12-12-2026_18-00-00-000000.mp4").touch()
                     self.running = False
                     order.append("audio-stop")
@@ -577,6 +646,9 @@ class TestVideoRecordCommand(unittest.TestCase):
             def stitch_after_report(folder: Path) -> None:
                 self.assertEqual(folder, session_folder)
                 self.assertTrue((folder / "session_report.html").is_file())
+                self.assertTrue(
+                    (folder / "Bark 12-12-2026_18-00-00.wav").is_file()
+                )
                 self.assertEqual(order[-1], "video-stop")
                 order.append("stitch")
 
@@ -604,4 +676,7 @@ class TestVideoRecordCommand(unittest.TestCase):
             self.assertEqual(
                 order,
                 ["audio-start", "video-start", "audio-stop", "video-stop", "stitch"],
+            )
+            self.assertFalse(
+                (session_folder / "Bark 12-12-2026_18-00-00.wav").exists()
             )
