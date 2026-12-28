@@ -133,7 +133,7 @@ in chronological order. Each clip's start time is overlaid in the upper-left
 corner, and its audio is preserved:
 
 ```sh
-bark-monitor-stitch-video --input-folder ./recordings/audio/07-11-2026
+bark-monitor-stitch-video --input-folder ./recordings/07-11-2026
 ```
 
 By default, the combined video is written as `stitched_video.mp4` inside the
@@ -152,7 +152,7 @@ encoding.
 
 ## Local files
 
-Each run creates a timestamped session directory under `recordings/audio/`.
+Each run creates a timestamped session directory directly under `recordings/`.
 Detected audio snippets, video clips (when enabled), and `session_report.html`
 are saved there. The report shows the session timeline, detected sounds, motion,
 and activity durations. Overall recording state is stored in

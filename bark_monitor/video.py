@@ -494,7 +494,7 @@ class MotionVideoRecorder:
 
         if self._session_audio_folder is None:
             session_name = datetime.now().strftime("%d-%m-%Y_%H%M")
-            session_folder = self.output_folder / "audio" / session_name
+            session_folder = self.output_folder / session_name
             suffix = 1
             while True:
                 try:
@@ -502,9 +502,7 @@ class MotionVideoRecorder:
                     self._session_audio_folder = session_folder
                     break
                 except FileExistsError:
-                    session_folder = (
-                        self.output_folder / "audio" / f"{session_name}_{suffix}"
-                    )
+                    session_folder = self.output_folder / f"{session_name}_{suffix}"
                     suffix += 1
         else:
             self._session_audio_folder.mkdir(parents=True, exist_ok=True)

@@ -53,9 +53,8 @@ class BaseRecorder(ABC):
 
     @property
     def audio_folder(self) -> Path:
-        audio_path = Path(self.output_folder, "audio")
-        audio_path.mkdir(parents=True, exist_ok=True)
-        return audio_path
+        self.output_folder.mkdir(parents=True, exist_ok=True)
+        return self.output_folder
 
     @property
     def session_audio_folder(self) -> Path:

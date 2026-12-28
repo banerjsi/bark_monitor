@@ -168,7 +168,7 @@ class TestMotionVideoRecorder(unittest.TestCase):
             setattr(cv2_module, name, value)
 
         with TemporaryDirectory() as temp_dir:
-            session_folder = Path(temp_dir, "audio", "07-11-2026_10-12-18-123456")
+            session_folder = Path(temp_dir, "07-11-2026_10-12-18-123456")
             recorder = MotionVideoRecorder(
                 output_folder=Path(temp_dir),
                 recording_seconds=1,
@@ -480,7 +480,7 @@ class TestVideoRecordCommand(unittest.TestCase):
 
         with TemporaryDirectory() as temp_dir:
             output_folder = Path(temp_dir)
-            session_folder = output_folder / "audio" / "session"
+            session_folder = output_folder / "session"
             order: list[str] = []
 
             class VideoRecorder:

@@ -18,7 +18,7 @@ class _TestRecorder(BaseRecorder):
 
 
 class TestRecording(unittest.TestCase):
-    def test_each_recording_start_gets_a_timestamped_audio_folder(self) -> None:
+    def test_each_recording_start_gets_a_timestamped_session_folder(self) -> None:
         with TemporaryDirectory() as temp_dir:
             folders: list[Path] = []
             recorder = _TestRecorder(
@@ -39,7 +39,7 @@ class TestRecording(unittest.TestCase):
             self.assertEqual(folders, [first_folder, second_folder])
             self.assertTrue(first_folder.is_dir())
             self.assertTrue(second_folder.is_dir())
-            self.assertEqual(first_folder.parent, Path(temp_dir, "audio"))
+            self.assertEqual(first_folder.parent, Path(temp_dir))
             self.assertRegex(first_folder.name, r"^\d{2}-\d{2}-\d{4}_\d{4}(?:_\d+)?$")
             self.assertRegex(second_folder.name, r"^\d{2}-\d{2}-\d{4}_\d{4}(?:_\d+)?$")
             datetime.strptime(first_folder.name.split("_")[0], "%d-%m-%Y")
