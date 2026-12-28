@@ -8,6 +8,8 @@ from tempfile import TemporaryDirectory
 from types import ModuleType
 from unittest import mock
 
+from bark_monitor.fake_sync import FakeSync
+from bark_monitor.recorders.wave_recorder import WaveRecorder
 from bark_monitor.video import MotionVideoRecorder, stitch_videos
 
 
@@ -60,7 +62,42 @@ class _Writer:
         return
 
 
+class _BarkRecorder(WaveRecorder):
+    def _detect(self, wave_file: Path) -> str:
+        return "Bark"
+
+    def _record_loop(self) -> None:
+        return
+
+
 class TestMotionVideoRecorder(unittest.TestCase):
+    def test_bark_trigger_calls_video_recorder(self) -> None:
+        bark_trigger = mock.Mock()
+        with TemporaryDirectory() as temp_dir:
+            session_folder = Path(temp_dir, "session")
+            session_folder.mkdir()
+            recorder = _BarkRecorder(
+                sync=FakeSync(),
+                output_folder=Path(temp_dir),
+                video_trigger_callback=bark_trigger,
+            )
+            recorder._session_audio_folder = session_folder
+            recorder._nn_frames = [b"\x00\x00" * 8000]
+
+            recording = mock.Mock()
+            with (
+                mock.patch(
+                    "bark_monitor.recorders.wave_recorder.Recording.read",
+                    return_value=recording,
+                ),
+                mock.patch(
+                    "bark_monitor.recorders.wave_recorder.SessionReport.add_detection"
+                ),
+            ):
+                recorder._analyse_recording(Path(temp_dir, "bark.wav"))
+
+        bark_trigger.assert_called_once_with()
+
     def test_audio_trigger_extends_recording_window(self) -> None:
         recorder = MotionVideoRecorder(
             output_folder=Path("recordings"),
