@@ -36,11 +36,14 @@ class _VideoWriter(Protocol):
 class _AudioPacket:
     data: bytes
     sample_rate: int
+    channels: int
     start_time: float
 
     @property
     def end_time(self) -> float:
-        return self.start_time + len(self.data) / (2 * self.sample_rate)
+        return self.start_time + len(self.data) / (
+            2 * self.channels * self.sample_rate
+        )
 
 
 @dataclass
@@ -482,6 +485,7 @@ class MotionVideoRecorder:
         self._audio_queue: queue.SimpleQueue[_AudioPacket] = queue.SimpleQueue()
         self._audio_history: deque[_AudioPacket] = deque()
         self._audio_sample_rate: int | None = None
+        self._audio_channels: int | None = None
         self._record_until = 0.0
         self._thread: threading.Thread | None = None
         self._mux_threads: list[threading.Thread] = []
@@ -547,24 +551,35 @@ class MotionVideoRecorder:
         with self._trigger_lock:
             self._record_until = max(self._record_until, deadline)
 
-    def add_audio_chunk(self, data: bytes, sample_rate: int) -> None:
-        """Queue one mono int16 PCM chunk from the existing microphone stream."""
+    def add_audio_chunk(
+        self, data: bytes, sample_rate: int, channels: int = 1
+    ) -> None:
+        """Queue one int16 PCM chunk from the existing microphone stream."""
         if self._stop_event.is_set():
             return
-        if sample_rate <= 0 or len(data) == 0 or len(data) % 2:
-            raise ValueError("Audio chunks must contain mono int16 PCM samples")
+        if (
+            sample_rate <= 0
+            or channels <= 0
+            or len(data) == 0
+            or len(data) % (2 * channels)
+        ):
+            raise ValueError("Audio chunks must contain interleaved int16 PCM samples")
         if (
             self._audio_sample_rate is not None
             and sample_rate != self._audio_sample_rate
         ):
             raise ValueError("Audio sample rate changed while video recording")
+        if self._audio_channels is not None and channels != self._audio_channels:
+            raise ValueError("Audio channel count changed while video recording")
 
         self._audio_sample_rate = sample_rate
+        self._audio_channels = channels
         end_time = time.monotonic()
         packet = _AudioPacket(
             data=data,
             sample_rate=sample_rate,
-            start_time=end_time - len(data) / (2 * sample_rate),
+            channels=channels,
+            start_time=end_time - len(data) / (2 * channels * sample_rate),
         )
         self._audio_queue.put(packet)
 
@@ -806,7 +821,9 @@ class MotionVideoRecorder:
         ]
         for clip in ready_clips:
             pending_clips.remove(clip)
-            if self._audio_sample_rate is None:
+            sample_rate = self._audio_sample_rate
+            channels = self._audio_channels
+            if sample_rate is None or channels is None:
                 clip.temporary_directory.cleanup()
                 self._error = RuntimeError(
                     "Cannot add audio to video because no microphone audio was received"
@@ -822,7 +839,7 @@ class MotionVideoRecorder:
                 continue
             mux_thread = threading.Thread(
                 target=self._mux_clip,
-                args=(clip, pcm_data, self._audio_sample_rate),
+                args=(clip, pcm_data, sample_rate, channels),
                 name="bark-monitor-video-mux",
                 daemon=True,
             )
@@ -832,47 +849,60 @@ class MotionVideoRecorder:
     def _make_pcm_audio(self, clip: _PendingClip) -> bytes:
         assert self._audio_sample_rate is not None
         sample_rate = self._audio_sample_rate
+        channels = self._audio_channels
+        assert channels is not None
         target_samples = round(clip.duration * sample_rate)
         pcm_data = bytearray()
 
         for packet in sorted(clip.audio_packets, key=lambda item: item.start_time):
-            if packet.sample_rate != sample_rate:
-                raise RuntimeError("Audio sample rate changed while video recording")
+            if packet.sample_rate != sample_rate or packet.channels != channels:
+                raise RuntimeError("Audio format changed while video recording")
 
             packet_offset = round((packet.start_time - clip.started_at) * sample_rate)
             source_start = max(0, -packet_offset)
             target_start = max(0, packet_offset)
             source_end = min(
-                len(packet.data) // 2,
+                len(packet.data) // (2 * channels),
                 target_samples - target_start + source_start,
             )
             if source_end <= source_start:
                 continue
 
-            current_samples = len(pcm_data) // 2
+            current_samples = len(pcm_data) // (2 * channels)
             if target_start > current_samples:
-                pcm_data.extend(b"\x00\x00" * (target_start - current_samples))
+                pcm_data.extend(
+                    b"\x00\x00" * (target_start - current_samples) * channels
+                )
             elif target_start < current_samples:
                 source_start += current_samples - target_start
 
             if source_start < source_end:
-                pcm_data.extend(packet.data[source_start * 2 : source_end * 2])
+                pcm_data.extend(
+                    packet.data[
+                        source_start * 2 * channels : source_end * 2 * channels
+                    ]
+                )
 
-            if len(pcm_data) // 2 >= target_samples:
-                del pcm_data[target_samples * 2 :]
+            if len(pcm_data) // (2 * channels) >= target_samples:
+                del pcm_data[target_samples * 2 * channels :]
                 break
 
-        if len(pcm_data) // 2 < target_samples:
-            pcm_data.extend(b"\x00\x00" * (target_samples - len(pcm_data) // 2))
+        current_samples = len(pcm_data) // (2 * channels)
+        if current_samples < target_samples:
+            pcm_data.extend(
+                b"\x00\x00" * (target_samples - current_samples) * channels
+            )
         return bytes(pcm_data)
 
-    def _mux_clip(self, clip: _PendingClip, pcm_data: bytes, sample_rate: int) -> None:
+    def _mux_clip(
+        self, clip: _PendingClip, pcm_data: bytes, sample_rate: int, channels: int
+    ) -> None:
         try:
             imageio_ffmpeg = importlib.import_module("imageio_ffmpeg")
             executable = imageio_ffmpeg.get_ffmpeg_exe()
             audio_path = Path(clip.temporary_directory.name, "audio.wav")
             with wave.open(str(audio_path), "wb") as audio_file:
-                audio_file.setnchannels(1)
+                audio_file.setnchannels(channels)
                 audio_file.setsampwidth(2)
                 audio_file.setframerate(sample_rate)
                 audio_file.writeframes(pcm_data)

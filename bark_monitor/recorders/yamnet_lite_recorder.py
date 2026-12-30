@@ -21,8 +21,9 @@ class YamnetLiteRecorder(WaveRecorder):
         framerate: int = 16000,
         send_text_callback: Callable[[str], None] | None = None,
         video_trigger_callback: Callable[[], None] | None = None,
-        audio_chunk_callback: Callable[[bytes, int], None] | None = None,
+        audio_chunk_callback: Callable[[bytes, int, int], None] | None = None,
         session_started_callback: Callable[[Path], None] | None = None,
+        input_channels: int = 1,
     ) -> None:
         model_path = (
             Path(__file__).resolve().parents[1]
@@ -57,6 +58,7 @@ class YamnetLiteRecorder(WaveRecorder):
             video_trigger_callback=video_trigger_callback,
             audio_chunk_callback=audio_chunk_callback,
             session_started_callback=session_started_callback,
+            input_channels=input_channels,
         )
 
     def _detect(self, wave_file: Path) -> str:

@@ -22,12 +22,17 @@ class BaseRecorder(ABC):
         chunk: int = 4096,
         send_text_callback: Callable[[str], None] | None = None,
         session_started_callback: Callable[[Path], None] | None = None,
+        input_channels: int = 1,
     ) -> None:
         self.running = False
         self.is_paused = False
 
         self._chunk = chunk  # Record in chunks of 1024 samples
         self._channels = 1
+        if input_channels < 1:
+            raise ValueError("Input channel count must be positive")
+        self._input_channels = input_channels
+        self._capture_channels = 1
         self._fs = framerate
 
         self._frames: list[bytes] = []  # Initialize array to store frames
@@ -158,9 +163,14 @@ class BaseRecorder(ABC):
         return filepath
 
     def _start_stream(self) -> None:
+        device_info = sounddevice.query_devices(kind="input")
+        available_channels = int(device_info["max_input_channels"])
+        if available_channels < 1:
+            raise RuntimeError("The default input device has no input channels")
+        self._capture_channels = min(self._input_channels, available_channels)
         self._stream = sounddevice.InputStream(
             samplerate=self._fs,
-            channels=self._channels,
+            channels=self._capture_channels,
             dtype="int16",
             blocksize=self._chunk,
         )

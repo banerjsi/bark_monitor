@@ -41,6 +41,7 @@ def main() -> None:
         video_trigger_callback=video_recorder.trigger,
         audio_chunk_callback=video_recorder.add_audio_chunk,
         session_started_callback=video_recorder.set_session_audio_folder,
+        input_channels=2,
     )
 
     session_folder: Path | None = None

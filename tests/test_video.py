@@ -8,9 +8,16 @@ from tempfile import TemporaryDirectory
 from types import ModuleType
 from unittest import mock
 
+import numpy as np
+
 from bark_monitor.fake_sync import FakeSync
 from bark_monitor.recorders.wave_recorder import WaveRecorder
-from bark_monitor.video import MotionVideoRecorder, stitch_videos
+from bark_monitor.video import (
+    MotionVideoRecorder,
+    _AudioPacket,
+    _PendingClip,
+    stitch_videos,
+)
 
 
 class _Frame:
@@ -71,6 +78,41 @@ class _BarkRecorder(WaveRecorder):
 
 
 class TestMotionVideoRecorder(unittest.TestCase):
+    def test_downmixes_stereo_for_audio_analysis(self) -> None:
+        stereo_samples = np.array([[1000, 3000], [-2000, 0]], dtype=np.int16)
+
+        self.assertEqual(
+            WaveRecorder._downmix_to_mono(stereo_samples),
+            np.array([2000, -1000], dtype=np.int16).tobytes(),
+        )
+
+    def test_preserves_stereo_samples_when_building_clip_audio(self) -> None:
+        sample_rate = 16000
+        stereo_audio = b"\x01\x00\x02\x00" * sample_rate
+        recorder = MotionVideoRecorder(output_folder=Path("recordings"))
+        recorder._audio_sample_rate = sample_rate
+        recorder._audio_channels = 2
+        with TemporaryDirectory() as temp_dir, TemporaryDirectory(
+            dir=temp_dir
+        ) as clip_temp:
+            clip = _PendingClip(
+                temporary_directory=clip_temp,
+                video_path=Path(temp_dir, "video.mp4"),
+                output_path=Path(temp_dir, "output.mp4"),
+                started_at=100.0,
+                duration=1.0,
+                audio_packets=[
+                    _AudioPacket(
+                        data=stereo_audio,
+                        sample_rate=sample_rate,
+                        channels=2,
+                        start_time=100.0,
+                    )
+                ],
+            )
+
+            self.assertEqual(recorder._make_pcm_audio(clip), stereo_audio)
+
     def test_bark_trigger_calls_video_recorder(self) -> None:
         bark_trigger = mock.Mock()
         with TemporaryDirectory() as temp_dir:
@@ -124,7 +166,7 @@ class TestMotionVideoRecorder(unittest.TestCase):
         writer = _Writer()
         output_paths: list[Path] = []
         muxed_outputs: list[Path] = []
-        muxed_audio: list[tuple[int, bytes]] = []
+        muxed_audio: list[tuple[int, int, bytes]] = []
         mux_complete = threading.Event()
         cv2_module = ModuleType("cv2")
         ffmpeg_module = ModuleType("imageio_ffmpeg")
@@ -211,7 +253,7 @@ class TestMotionVideoRecorder(unittest.TestCase):
                 recording_seconds=1,
             )
             recorder.set_session_audio_folder(session_folder)
-            recorder.add_audio_chunk(b"\x01\x00" * 16000, 16000)
+            recorder.add_audio_chunk(b"\x01\x00\x02\x00" * 16000, 16000, 2)
 
             def import_module(module_name: str) -> ModuleType:
                 if module_name == "cv2":
@@ -225,7 +267,11 @@ class TestMotionVideoRecorder(unittest.TestCase):
                 audio_index = arguments.index("-i", arguments.index("-i") + 1) + 1
                 with wave.open(arguments[audio_index], "rb") as audio_file:
                     muxed_audio.append(
-                        (audio_file.getframerate(), audio_file.readframes(50000))
+                        (
+                            audio_file.getframerate(),
+                            audio_file.getnchannels(),
+                            audio_file.readframes(50000),
+                        )
                     )
                 muxed_outputs.append(Path(arguments[-1]))
                 mux_complete.set()
@@ -242,6 +288,7 @@ class TestMotionVideoRecorder(unittest.TestCase):
             ):
                 recorder.start()
                 self.assertTrue(writer.wrote_frame.wait(timeout=1))
+                recorder.add_audio_chunk(b"\x01\x00\x02\x00" * 16000, 16000, 2)
                 recorder.stop()
 
             self.assertTrue(mux_complete.is_set())
@@ -251,7 +298,8 @@ class TestMotionVideoRecorder(unittest.TestCase):
             self.assertEqual(writer.settings, (0, 20.0, (10, 10)))
             self.assertEqual(output_paths[0].name, "video.mp4")
             self.assertEqual(muxed_audio[0][0], 16000)
-            self.assertGreater(len(muxed_audio[0][1]), 0)
+            self.assertEqual(muxed_audio[0][1], 2)
+            self.assertGreater(len(muxed_audio[0][2]), 0)
             self.assertEqual(muxed_outputs[0].suffix, ".mp4")
             self.assertEqual(muxed_outputs[0].parent, session_folder)
 

@@ -65,6 +65,8 @@ sudo apt install libportaudio2
 The video command records microphone audio locally and uses the webcam for
 motion detection. A video clip starts when motion or a bark is detected. Run
 the command from the repository root.
+Video clips retain up to two microphone input channels as stereo audio when
+available; bark detection uses a mono downmix.
 
 ### Windows (PowerShell)
 

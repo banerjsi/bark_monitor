@@ -30,8 +30,9 @@ class WaveRecorder(BaseRecorder):
         chunk: int = 4096,
         send_text_callback: Callable[[str], None] | None = None,
         video_trigger_callback: Callable[[], None] | None = None,
-        audio_chunk_callback: Callable[[bytes, int], None] | None = None,
+        audio_chunk_callback: Callable[[bytes, int, int], None] | None = None,
         session_started_callback: Callable[[Path], None] | None = None,
+        input_channels: int = 1,
     ) -> None:
         """
         `api_key` is the key of telegram bot and `config_folder` is the folder with the
@@ -73,6 +74,7 @@ class WaveRecorder(BaseRecorder):
             chunk=chunk,
             send_text_callback=send_text_callback,
             session_started_callback=session_started_callback,
+            input_channels=input_channels,
         )
 
     @staticmethod
@@ -97,6 +99,12 @@ class WaveRecorder(BaseRecorder):
             waveform = scipy.signal.resample(waveform, desired_length)
         return desired_sample_rate, waveform
 
+    @staticmethod
+    def _downmix_to_mono(data: np.ndarray) -> bytes:
+        return (
+            np.rint(data.astype(np.int32).mean(axis=1)).astype(np.int16).tobytes()
+        )
+
     @abstractmethod
     def _detect(self, wave_file: Path) -> str:
         raise NotImplementedError()
@@ -118,10 +126,15 @@ class WaveRecorder(BaseRecorder):
                 self._bark_logger.warning(
                     "Audio input overflowed; frames may be missing"
                 )
-            audio_data = data.tobytes()
+            if self._capture_channels == 1:
+                audio_data = data.tobytes()
+            else:
+                audio_data = self._downmix_to_mono(data)
             self._nn_frames.append(audio_data)
             if self._audio_chunk_callback is not None:
-                self._audio_chunk_callback(audio_data, self._fs)
+                self._audio_chunk_callback(
+                    data.tobytes(), self._fs, self._capture_channels
+                )
             duration = int((len(self._nn_frames) * self._chunk) / self._fs)
 
             # Guard clause: do not run bark detection if recording time is less than
